@@ -72,7 +72,7 @@ Slack-Selbst-Konversation der startenden Person.
   Nachrichten bis 4000 Zeichen raus.
 - **Zusammenfassung**: in Blöcken von 25 PRs; scheitert ein Block, stehen dort
   die PR-Titel.
-- **Grenze**: Erreicht eine Suche 1000 Treffer (GitHub-Limit), bricht der Lauf
+- **Grenze**: Findet eine Suche mehr als 1000 Treffer (GitHub-Limit), bricht der Lauf
   mit einer Meldung ab, statt einen unvollständigen Digest zu posten.
 
 ## Roadmap

@@ -20,6 +20,7 @@ from worker.workflows.github_digest import (
     find_user_id,
     format_digest,
     format_pr_line,
+    is_search_cut_off,
     merged_query,
     parse_tool_json,
     split_message,
@@ -94,6 +95,12 @@ def test_extract_items_from_wrapped_and_bare_results() -> None:
     assert extract_items([{"number": 2}]) == [{"number": 2}]
     with pytest.raises(ValueError):
         extract_items({"total_count": 1})
+
+
+def test_is_search_cut_off_only_beyond_the_github_limit() -> None:
+    assert not is_search_cut_off({"total_count": 1000, "items": []})
+    assert is_search_cut_off({"total_count": 1001, "items": []})
+    assert is_search_cut_off([])
 
 
 def test_to_pull_request_maps_fields() -> None:
@@ -174,6 +181,11 @@ def test_split_message_keeps_every_line_within_slack_limit() -> None:
     assert all(len(part) <= SLACK_MAX_CHARS for part in parts)
     lines = [line for part in parts for line in part.split("\n") if line]
     assert lines == [line for line in digest.split("\n") if line]
+
+
+def test_split_message_cuts_overlong_line() -> None:
+    line = "x" * (SLACK_MAX_CHARS + 1)
+    assert split_message(f"a\n{line}\nb") == ["a", "x" * SLACK_MAX_CHARS, "x\nb"]
 
 
 def test_split_message_keeps_short_message_whole() -> None:

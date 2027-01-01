@@ -129,6 +129,12 @@ def extract_items(payload: Any) -> list[dict[str, Any]]:
     raise ValueError("Unerwartete Form des Suchergebnisses")
 
 
+def is_search_cut_off(payload: Any) -> bool:
+    """Ob hinter der letzten vollen Seite Treffer fehlen (ohne Gesamtzahl: ja)."""
+    total = payload.get("total_count") if isinstance(payload, dict) else None
+    return total != MAX_SEARCH_PAGES * SEARCH_PAGE_SIZE
+
+
 def to_pull_request(item: dict[str, Any]) -> PullRequestInfo:
     user = item.get("user") or {}
     author = user.get("login") if isinstance(user, dict) else user
@@ -206,10 +212,14 @@ def format_digest(
 
 
 def split_message(message: str) -> list[str]:
-    """Nachricht an Zeilengrenzen in Teile bis ``SLACK_MAX_CHARS`` zerlegen."""
-    # shortcut: eine einzelne überlange Zeile bleibt ganz, falls Zusammenfassungen länger werden.
+    """Nachricht in Teile bis ``SLACK_MAX_CHARS`` zerlegen, möglichst an Zeilengrenzen."""
+    lines = [
+        line[start : start + SLACK_MAX_CHARS]
+        for line in message.split("\n")
+        for start in range(0, len(line) or 1, SLACK_MAX_CHARS)
+    ]
     parts = [""]
-    for line in message.split("\n"):
+    for line in lines:
         if not parts[-1]:
             parts[-1] = line
         elif len(parts[-1]) + 1 + len(line) <= SLACK_MAX_CHARS:
@@ -240,7 +250,8 @@ async def search_github_prs(
                 "page": page,
             },
         )
-        items = extract_items(parse_tool_json(result))
+        payload = parse_tool_json(result)
+        items = extract_items(payload)
         for item in items:
             pr = to_pull_request(item)
             by_number[pr.number] = pr
@@ -248,12 +259,13 @@ async def search_github_prs(
             break
     else:
         # GitHub liefert je Suche höchstens 1000 Treffer; weitere fehlten sonst unbemerkt.
-        raise workflows.WorkflowError(
-            f"Suche '{query}' in {owner}/{repo} erreicht das GitHub-Limit von "
-            f"{MAX_SEARCH_PAGES * SEARCH_PAGE_SIZE} Treffern, der Digest wäre "
-            "unvollständig. Für gemergte PRs ein späteres 'since' wählen.",
-            non_retryable=True,
-        )
+        if is_search_cut_off(payload):
+            raise workflows.WorkflowError(
+                f"Suche '{query}' in {owner}/{repo} überschreitet das GitHub-Limit von "
+                f"{MAX_SEARCH_PAGES * SEARCH_PAGE_SIZE} Treffern, der Digest wäre "
+                "unvollständig. Für gemergte PRs ein späteres 'since' wählen.",
+                non_retryable=True,
+            )
     return list(by_number.values())
 
 
