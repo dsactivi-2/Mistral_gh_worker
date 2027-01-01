@@ -82,6 +82,13 @@ def test_parse_tool_json_rejects_missing_text() -> None:
         parse_tool_json({"content": [{"type": "image"}]})
 
 
+def test_parse_tool_json_shows_non_json_text() -> None:
+    with pytest.raises(ValueError, match="API rate limit exceeded"):
+        parse_tool_json(
+            {"content": [{"type": "text", "text": "API rate limit exceeded"}]}
+        )
+
+
 def test_extract_items_from_wrapped_and_bare_results() -> None:
     assert extract_items({"items": [{"number": 1}]}) == [{"number": 1}]
     assert extract_items([{"number": 2}]) == [{"number": 2}]
@@ -106,6 +113,10 @@ def test_to_pull_request_maps_fields() -> None:
 
 def test_find_user_id_prefers_user_id_key() -> None:
     assert find_user_id({"user_id": "U0B91KA8QVB", "id": "UOTHER"}) == "U0B91KA8QVB"
+
+
+def test_find_user_id_accepts_enterprise_grid_id() -> None:
+    assert find_user_id({"user_id": "W0B91KA8QVB"}) == "W0B91KA8QVB"
 
 
 def test_find_user_id_searches_nested_payload() -> None:
@@ -175,5 +186,4 @@ def test_build_summary_request_contains_all_prs_and_truncates_bodies() -> None:
     assert request.model == SUMMARY_MODEL
     content = request.messages[0].content
     assert "#1" in content and "#2" in content
-    assert long_body not in content
-    assert "x" * BODY_PREVIEW_CHARS in content
+    assert content.endswith("\n" + "x" * BODY_PREVIEW_CHARS)

@@ -112,7 +112,12 @@ def parse_tool_json(result: Any) -> Any:
         ]
         if not texts:
             raise ValueError("Tool-Ergebnis enthielt keinen Text-Content")
-        return json.loads(texts[0])
+        try:
+            return json.loads(texts[0])
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"Tool-Ergebnis ist kein JSON: {texts[0][:300]}"
+            ) from error
     return result
 
 
@@ -137,12 +142,12 @@ def to_pull_request(item: dict[str, Any]) -> PullRequestInfo:
 
 
 def find_user_id(payload: Any) -> str:
-    """Slack-User-ID (beginnt mit ``U``) der Person, der das Profil gehört."""
+    """Slack-User-ID (``U…`` oder ``W…``) der Person, der das Profil gehört."""
     if not isinstance(payload, dict):
         return ""
     for key in ("user_id", "id"):
         value = payload.get(key)
-        if isinstance(value, str) and value.startswith("U"):
+        if isinstance(value, str) and value.startswith(("U", "W")):
             return value
     # Nur diese Hüllen: andere Felder wie "manager" enthalten IDs fremder Personen.
     return find_user_id(payload.get("profile")) or find_user_id(payload.get("user"))
