@@ -50,6 +50,31 @@ mistral apps deploy   # deployed den gepushten Commit als <app>-<module>
 
 Details: [Managed Deployments](https://docs.mistral.ai/studio/deployments/managed/workflows).
 
+## Workflows
+
+### `github-digest`
+
+Manueller Digest für ein GitHub-Repository: alle seit einem Datum gemergten
+Pull Requests und alle PRs, die auf Review warten – jeweils mit einzeiliger,
+modellgenerierter deutscher Zusammenfassung und Link – als Nachricht in der
+Slack-Selbst-Konversation der startenden Person.
+
+- **Start**: Studio › Workflows › `github-digest` › *Start workflow*
+- **Eingabe**: `{"repo": "owner/name", "since": "JJJJ-MM-TT"}`
+- **Identität**: on-behalf-of – der Lauf nutzt die GitHub- und
+  Slack-Credentials der startenden Person und erfordert ein gehärtetes
+  (hardened) Deployment.
+- **Definition „wartet auf Review"**: offene PRs ohne Draft-Status
+  (Suchquery `is:pr is:open -is:draft`, in
+  `apps/worker/src/worker/workflows/github_digest.py` verfeinerbar).
+- **Slack-Post**: genau ein Versuch (`retry_policy_max_attempts=1`), damit ein
+  Retry die Nachricht nicht dupliziert. Lange Digests gehen in mehreren
+  Nachrichten bis 4000 Zeichen raus.
+- **Zusammenfassung**: in Blöcken von 25 PRs; scheitert ein Block, stehen dort
+  die PR-Titel.
+- **Grenze**: Findet eine Suche mehr als 1000 Treffer (GitHub-Limit), bricht der Lauf
+  mit einer Meldung ab, statt einen unvollständigen Digest zu posten.
+
 ## Roadmap
 
 1. **Phase 1** – `github-digest`: manueller Start mit Repo-Handle und Datum,
