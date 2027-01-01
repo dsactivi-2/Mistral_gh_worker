@@ -42,3 +42,9 @@ jobs:
 
       - name: Semgrep (workflow rules)
         run: bunx nx run worker:semgrep
+
+      - name: Repo Tests (packages/py)
+        run: env RUN_PG_CONTRACT= MISTRAL_SECRETS_ENABLED=false MISTRAL_SDK_TELEMETRY=false TEMPORAL_PAYLOAD_ENCRYPTION=null bash tools/uv.sh run --no-sync pytest packages/py/env/tests
+
+      - name: Workflow-Security (zizmor)
+        run: bash tools/uv.sh tool run zizmor@1.34.0 --offline .github/workflows/
