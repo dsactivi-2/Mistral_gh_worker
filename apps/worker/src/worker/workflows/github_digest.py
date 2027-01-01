@@ -6,8 +6,9 @@ GitHub-Connector liest mit deren Credentials, der Slack-Connector postet den
 Digest in deren Selbst-Konversation (DM an sich selbst).
 """
 
+import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import pydantic
@@ -32,6 +33,8 @@ MAX_SEARCH_PAGES = 10
 BODY_PREVIEW_CHARS = 1200
 SUMMARY_MODEL = "mistral-medium-latest"
 SUMMARY_MAX_CHARS = 150
+SUMMARY_BATCH_SIZE = 25
+SLACK_MAX_CHARS = 4000
 
 SEARCH_FIELDS = [
     "number",
@@ -134,22 +137,15 @@ def to_pull_request(item: dict[str, Any]) -> PullRequestInfo:
 
 
 def find_user_id(payload: Any) -> str:
-    """Slack-User-ID (beginnt mit ``U``) in einer Profil-Antwort finden."""
-    if isinstance(payload, dict):
-        for key in ("user_id", "id"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.startswith("U"):
-                return value
-        for value in payload.values():
-            found = find_user_id(value)
-            if found:
-                return found
-    elif isinstance(payload, list):
-        for value in payload:
-            found = find_user_id(value)
-            if found:
-                return found
-    return ""
+    """Slack-User-ID (beginnt mit ``U``) der Person, der das Profil gehört."""
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("user_id", "id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.startswith("U"):
+            return value
+    # Nur diese Hüllen: andere Felder wie "manager" enthalten IDs fremder Personen.
+    return find_user_id(payload.get("profile")) or find_user_id(payload.get("user"))
 
 
 def build_summary_request(prs: list[PullRequestInfo]) -> ChatCompletionRequest:
@@ -204,6 +200,20 @@ def format_digest(
     return "\n".join(lines)
 
 
+def split_message(message: str) -> list[str]:
+    """Nachricht an Zeilengrenzen in Teile bis ``SLACK_MAX_CHARS`` zerlegen."""
+    # shortcut: eine einzelne überlange Zeile bleibt ganz, falls Zusammenfassungen länger werden.
+    parts = [""]
+    for line in message.split("\n"):
+        if not parts[-1]:
+            parts[-1] = line
+        elif len(parts[-1]) + 1 + len(line) <= SLACK_MAX_CHARS:
+            parts[-1] += f"\n{line}"
+        else:
+            parts.append(line)
+    return parts
+
+
 @workflows.activity(name="search-github-prs")
 async def search_github_prs(
     query: str,
@@ -231,10 +241,22 @@ async def search_github_prs(
             by_number[pr.number] = pr
         if len(items) < SEARCH_PAGE_SIZE:
             break
+    else:
+        # GitHub liefert je Suche höchstens 1000 Treffer; weitere fehlten sonst unbemerkt.
+        raise workflows.WorkflowError(
+            f"Suche '{query}' in {owner}/{repo} erreicht das GitHub-Limit von "
+            f"{MAX_SEARCH_PAGES * SEARCH_PAGE_SIZE} Treffern, der Digest wäre "
+            "unvollständig. Für gemergte PRs ein späteres 'since' wählen.",
+            non_retryable=True,
+        )
     return list(by_number.values())
 
 
-@workflows.activity(name="post-digest-to-slack-self", retry_policy_max_attempts=1)
+@workflows.activity(
+    name="post-digest-to-slack-self",
+    retry_policy_max_attempts=1,
+    start_to_close_timeout=timedelta(minutes=10),
+)
 async def post_digest_to_slack_self(
     message: str,
     slack_client: ConnectorClient = Depends(slack),
@@ -250,10 +272,14 @@ async def post_digest_to_slack_self(
     user_id = find_user_id(parse_tool_json(profile_result))
     if not user_id:
         raise ValueError("Slack-User-ID der startenden Person nicht gefunden")
-    await slack_client.call_tool(
-        tool_name="slack_send_message",
-        arguments={"channel_id": user_id, "message": message},
-    )
+    for index, part in enumerate(split_message(message)):
+        if index:
+            # Slack erlaubt etwa eine Nachricht je Sekunde und Kanal.
+            await asyncio.sleep(1)
+        await slack_client.call_tool(
+            tool_name="slack_send_message",
+            arguments={"channel_id": user_id, "message": part},
+        )
 
 
 @workflows.workflow.define(name="github-digest", on_behalf_of=True)
@@ -267,10 +293,17 @@ class GithubDigestWorkflow:
 
         summaries: dict[int, str] = {}
         all_prs = merged + awaiting
-        if all_prs:
-            request = build_summary_request(all_prs)
-            parsed = await chat_parse_to_model(DigestSummaries, request)
-            summaries = {entry.number: entry.summary for entry in parsed.summaries}
+        for start in range(0, len(all_prs), SUMMARY_BATCH_SIZE):
+            request = build_summary_request(all_prs[start : start + SUMMARY_BATCH_SIZE])
+            try:
+                parsed = await chat_parse_to_model(DigestSummaries, request)
+            except (workflows.ActivityError, ValueError) as error:
+                # Abbruch des Laufs: ActivityError mit CancelledError als Ursache.
+                if type(error.__cause__).__name__ == "CancelledError":
+                    raise
+                continue  # format_pr_line zeigt für diesen Block die PR-Titel.
+            for entry in parsed.summaries:
+                summaries[entry.number] = entry.summary
 
         digest = format_digest(input.repo, input.since, merged, awaiting, summaries)
         await post_digest_to_slack_self(digest)

@@ -10,6 +10,7 @@ import pydantic
 import pytest
 from worker.workflows.github_digest import (
     BODY_PREVIEW_CHARS,
+    SLACK_MAX_CHARS,
     SUMMARY_MODEL,
     GithubDigestInput,
     PullRequestInfo,
@@ -21,6 +22,7 @@ from worker.workflows.github_digest import (
     format_pr_line,
     merged_query,
     parse_tool_json,
+    split_message,
     split_repo,
     to_pull_request,
 )
@@ -111,6 +113,11 @@ def test_find_user_id_searches_nested_payload() -> None:
     assert find_user_id(payload) == "U0B91KA8QVB"
 
 
+def test_find_user_id_ignores_ids_of_other_people() -> None:
+    assert find_user_id({"name": "ada", "manager": {"id": "U0BOSS"}}) == ""
+    assert find_user_id({"profile": {"manager": {"id": "U0BOSS"}}}) == ""
+
+
 def test_find_user_id_returns_empty_when_missing() -> None:
     assert find_user_id({"team_id": "T123", "channel": "C123"}) == ""
 
@@ -145,6 +152,21 @@ def test_format_digest_with_empty_sections() -> None:
     digest = format_digest("o/r", "2026-01-01", [], [], {})
     assert "Keine gemergten PRs seit 2026-01-01." in digest
     assert "Aktuell wartet kein PR auf Review." in digest
+
+
+def test_split_message_keeps_every_line_within_slack_limit() -> None:
+    digest = format_digest(
+        "o/r", "2026-01-01", [make_pr(n) for n in range(400)], [make_pr(400)], {}
+    )
+    parts = split_message(digest)
+    assert len(parts) > 1
+    assert all(len(part) <= SLACK_MAX_CHARS for part in parts)
+    lines = [line for part in parts for line in part.split("\n") if line]
+    assert lines == [line for line in digest.split("\n") if line]
+
+
+def test_split_message_keeps_short_message_whole() -> None:
+    assert split_message("a\n\nb") == ["a\n\nb"]
 
 
 def test_build_summary_request_contains_all_prs_and_truncates_bodies() -> None:
